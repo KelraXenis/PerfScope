@@ -31,6 +31,78 @@
 
 ---
 
+## 系统架构与操作结构树
+
+### 总体数据流
+
+```mermaid
+flowchart LR
+    UI["Web 控制台 / Windows 桌面端 (WebView2)"] <-->|"HTTP API (8765) + WS (8766)"| Core["Python 后端 (server/main.py)"]
+    Core --> ADB["ADB 管理器 (adb_manager.py)"]
+    Core --> Tel["遥测引擎 (telemetry_engine.py)"]
+    Core --> Mir["投屏服务 (screen_mirror.py)"]
+    Core --> DB["SQLite 留档与导出 (storage.py)"]
+    ADB <-->|"USB / Wi-Fi ADB"| Dev["Android 设备 (Display #0 主屏)"]
+    Mir <-->|"TCP 转发 H.264 + 触控指令"| Agent["设备端 20KB Java Agent (perfscope-agent.dex)"]
+    Agent <--> Dev
+```
+
+### 业务操作结构树
+
+```text
+PerfScope 控制台
+├── 1. 设备连接与生命周期（adb_manager.py / main.py）
+│   ├── 启动扫描 ──▶ 检测已连接的 USB / 无线 ADB 设备 ──▶ 自动选中首个在线设备
+│   ├── 机型画像探测 ──▶ 读取主屏分辨率 / 刷新率 / CPU 核簇 / GPU / 温区 / 电池容量
+│   │   └── 多屏机型隔离 ──▶ 锁定 Display #0，过滤副屏与虚拟屏
+│   ├── USB 转无线 ADB ──▶ 自动读取 wlan* IP ──▶ 开启 tcpip:5555 ──▶ 连接无线设备（拔线测真功耗）
+│   └── 断连看门狗（1.5s 轮询 + 投屏 Socket EOF 即时感知）
+│       ├── 安全归档进行中的录制会话（防数据丢失）
+│       ├── 停止投屏流并广播 device_disconnected / mirror_disconnected
+│       └── 前端自动清空实时仪表盘并关闭停靠 / 浮窗 / 沉浸投屏窗口
+│
+├── 2. 实时性能监测与录制（telemetry_engine.py / app.js / charts.js）
+│   ├── 选择测试场景（游戏稳帧 / 日常管线诊断 / 温控降频 / 无线真功耗 / 自由监测）
+│   ├── 1Hz 遥测采集闭环
+│   │   ├── 帧率管线：SurfaceFlinger 纳秒时间戳 ──▶ FPS / 1% Low / Jank / BigJank
+│   │   ├── 渲染拆解：gfxinfo 24 列 framestats ──▶ Input / Anim / UI / Sync / Draw / GPU
+│   │   ├── 功耗能效：batteryproperties 1µA 电流 × 电压 ──▶ 整机功耗(W) / FPS/W / 累计 mAh & Wh
+│   │   └── 硬件状态：CPU 各核簇频率 + GPU 负载 + 5 路温区 + 应用内存（PSS / RSS / Graphics）
+│   ├── 实时交互操作
+│   │   ├── 开始 / 停止录制 ──▶ 自动写入 data/perfscope.db
+│   │   └── 一键打标 + 现场截图 ──▶ 绑定时间轴事件节点
+│   └── 曲线渲染：多图同步高 DPI Canvas（支持缩放切换实时重绘）
+│
+├── 3. 60fps 低延迟投屏与熟手控屏（screen_mirror.py / mirror.js / agent/Main.java）
+│   ├── 启动投屏
+│   │   ├── 按设备原生分辨率动态生成清晰度挡位（原生 / 高清 / 均衡 / 流畅）
+│   │   ├── 推送并启动设备端 20KB Java Agent（MediaCodec 60fps 硬编 + 触控注入）
+│   │   └── 前端 WebCodecs 硬件解码渲染（不支持时自动降级兼容模式）
+│   ├── 视图模式切换
+│   │   ├── 停靠侧边栏：边看实时帧率曲线边操作手机
+│   │   ├── 独立浮窗：自由拖动，手机横竖屏切换时自动旋转窗口
+│   │   ├── 等比放缩模式：拖拽边角自由缩放窗口大小
+│   │   └── 熟手沉浸模式：画面铺满浮窗，仅保留极窄顶条（拖移 / 停靠 / 断开关闭 / 退出沉浸）
+│   └── 全模式统一输入与右手鼠标手势状态机
+│       ├── 触控交互：左键点击与跟手拖拽 / 滚轮上下翻页
+│       ├── 系统导航：右键单击=返回 / 右键双击=回桌面 / 右键长按(0.5s)=多任务
+│       ├── 组合快捷键（右键修饰态，零触控穿透）：按住右键 + 左键单击=截屏 / + 左键双击=锁屏
+│       │   └── 截屏落盘策略（可配置）：保存到设备 / 保存到电脑 / 双端同时保存
+│       └── 文字输入（底栏输入框 / 沉浸模式鼠标中键二级浮窗）
+│           ├── Enter 发送 / Shift+Enter 换行（UTF-8 中文直输）
+│           └── 聊天回车适配：QQ 常驻发送键始终生效；微信受「微信回车发送」开关控制
+│
+├── 4. 历史复盘、A/B 横评与报告导出（storage.py / app.js）
+│   ├── 历史复盘：按会话回看全量指标 ──▶ 多图联动十字准星 ──▶ 拖拽框选局部区间重算均值/Low 帧
+│   ├── A/B 横评：任选两场历史测试 ──▶ 曲线叠合对比 + 核心指标差值表
+│   └── 一键导出：UTF-8 BOM CSV（Excel 直接打开不乱码） / 离线单文件 SVG HTML 报告
+│
+└── 5. 启动耗时压测（launch_benchmark.py）
+    └── 选择目标应用与轮次（冷启动 / 热启动） ──▶ 自动循环执行 am start -W ──▶ 输出每轮明细与均值/极值统计
+```
+
+---
+
 ## 快速开始
 
 ### 方式一：Windows 独立桌面客户端（推荐，免装 Python / SDK）
@@ -46,7 +118,7 @@
 ### 方式三：从源码运行（Windows / macOS / Linux）
 
 ```bash
-git clone https://github.com/<your-username>/PerfScope.git
+git clone https://github.com/KelraXenis/PerfScope.git
 cd PerfScope
 pip install -r requirements.txt
 python -m server.main --port 8765 --ws-port 8766
