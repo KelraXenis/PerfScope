@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PerfScope — Android 实时帧率性能与投屏控制台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Top Navigation Header -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-dot" id="wsIndicator" title="后端连接状态"></span>
+        <span class="brand-name">PerfScope</span>
+        <span class="brand-tag">v1.2</span>
+      </div>
+
+      <div class="device-bar">
+        <select id="deviceSelect" class="select-compact" title="选择 ADB 设备">
+          <option value="">正在扫描 ADB 设备...</option>
+        </select>
+        <button id="btnRefreshDevices" class="btn btn-ghost btn-sm" title="刷新设备列表">↻</button>
+        <button id="btnQuickWireless" class="btn btn-accent-soft btn-sm" title="USB 一键切换 Wi-Fi 无线 ADB，拔线测真实功耗">
+          ⚡ 转无线ADB
+        </button>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" id="navTabs">
+      <button class="nav-tab active" data-tab="live">实时监测</button>
+      <button class="nav-tab" data-tab="history">历史复盘</button>
+      <button class="nav-tab" data-tab="compare">A/B 横评</button>
+      <button class="nav-tab" data-tab="launch">启动压测</button>
+      <button class="nav-tab" data-tab="settings">设备与设置</button>
+    </nav>
+
+    <div class="topbar-right">
+      <button id="btnToggleMirror" class="btn btn-primary-soft btn-sm">📱 投屏控屏</button>
+      <button id="btnThemeToggle" class="btn btn-ghost btn-sm" title="切换亮色 / 暗色主题">☀️ 亮色</button>
+    </div>
+  </header>
+
+  <!-- Toast Banner -->
+  <div id="toastBox" class="toast-box"></div>
+
+  <!-- Main Workspace -->
+  <div class="workspace">
+    <main class="main-pane">
+      <!-- ==================== TAB 1: LIVE MONITOR ==================== -->
+      <section class="tab-view active" id="tab-live">
+        <!-- Control & Preset Bar -->
+        <div class="panel toolbar-panel">
+          <div class="toolbar-row">
+            <div class="preset-group" id="presetGroup">
+              <button class="pill active" data-preset="game">🎮 游戏稳帧</button>
+              <button class="pill" data-preset="ui">📱 日常管线诊断</button>
+              <button class="pill" data-preset="thermal">🔥 温控降频</button>
+              <button class="pill" data-preset="battery">🔋 无线续航</button>
+              <button class="pill" data-preset="all">🧩 全维度</button>
+            </div>
+
+            <div class="record-controls">
+              <input id="inputSessionTitle" class="input-sm" type="text" placeholder="测试名称（留空自动按包名命名）" />
+              <button id="btnRecordToggle" class="btn btn-danger btn-sm">● 开始录制</button>
+              <span id="recordBadge" class="rec-badge hidden">REC 00:00</span>
+              <div class="marker-inline hidden" id="markerInline">
+                <input id="inputMarkerLabel" class="input-sm" style="width:140px" type="text" placeholder="打标备注(如进团战)" />
+                <button id="btnAddMarker" class="btn btn-secondary btn-sm">📌 打标+截屏</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="toolbar-row toolbar-sub">
+            <div class="field-inline">
+              <label>当前前台</label>
+              <span id="liveFocusPkg" class="mono-badge">-</span>
+            </div>
+            <div class="field-inline">
+              <label>渲染 Layer</label>
+              <select id="layerSelect" class="select-compact" style="max-width:300px">
+                <option value="AUTO">AUTO（自动锁定活跃层）</option>
+              </select>
+            </div>
+            <div class="field-inline">
+              <label>目标帧率线</label>
+              <select id="targetFpsSelect" class="select-compact">
+                <option value="0">关闭</option>
+                <option value="30">30 FPS</option>
+                <option value="60" selected>60 FPS</option>
+                <option value="90">90 FPS</option>
+                <option value="120">120 FPS</option>
+                <option value="144">144 FPS</option>
+                <option value="165">165 FPS</option>
+              </select>
+            </div>
+            <div class="field-inline">
+              <label>视图窗口</label>
+              <select id="windowSecSelect" class="select-compact">
+                <option value="60">最近 60s</option>
+                <option value="180" selected>最近 180s</option>
+                <option value="600">最近 10m</option>
+                <option value="0">全部点</option>
+              </select>
+            </div>
+            <button id="btnClearLive" class="btn btn-ghost btn-xs">清空画布</button>
+            <button id="btnQuickShot" class="btn btn-ghost btn-xs">📷 即时截屏</button>
+          </div>
+        </div>
+
+        <!-- KPI Summary Strip -->
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-head">
+              <span>实时帧率</span>
+              <span class="kpi-chip" id="kpiRefreshHz">--Hz</span>
+            </div>
+            <div class="kpi-val accent-cyan" id="kpiFps">--</div>
+            <div class="kpi-sub" id="kpiFpsSource">等待采样...</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-head"><span>1% Low / 0.1% Low</span></div>
+            <div class="kpi-val accent-amber" id="kpiLowFps">--</div>
+            <div class="kpi-sub" id="kpiSmoothness">稳帧方差: -- ms</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-head"><span>帧耗时 / Jank</span></div>
+            <div class="kpi-val accent-violet" id="kpiFrametime">--</div>
+            <div class="kpi-sub" id="kpiJank">Jank: 0 · BigJank: 0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-head">
+              <span>整机功耗</span>
+              <span class="kpi-chip" id="kpiPowerState">--</span>
+            </div>
+            <div class="kpi-val accent-rose" id="kpiPowerW">--</div>
+            <div class="kpi-sub" id="kpiCurrentV">-- mA · -- V</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-head"><span>能效比 / 续航折算</span></div>
+            <div class="kpi-val accent-emerald" id="kpiEfficiency">--</div>
+            <div class="kpi-sub" id="kpiEstRuntime">等效续航: -- h</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-head"><span>CPU 负载 & 频率</span></div>
+            <div class="kpi-val accent-sky" id="kpiCpu">--</div>
+            <div class="kpi-sub" id="kpiCpuClusters">小/中/大: -- MHz</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-head"><span>GPU 负载</span></div>
+            <div class="kpi-val accent-teal" id="kpiGpu">--</div>
+            <div class="kpi-sub" id="kpiGpuSub">等待设备连接</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-head"><span>核心 / 电池温度</span></div>
+            <div class="kpi-val accent-orange" id="kpiTemp">--</div>
+            <div class="kpi-sub" id="kpiTempSub">GPU -- · 机身 --</div>
+          </div>
+        </div>
+
+        <!-- Range Selection Summary Banner (shown when user drags across any live chart) -->
+        <div id="liveRangeBar" class="range-bar hidden">
+          <div class="range-bar-title" id="liveRangeTitle">选区统计</div>
+          <div class="range-bar-stats" id="liveRangeStats"></div>
+          <button id="btnClearLiveRange" class="btn btn-ghost btn-xs">清除选区</button>
+        </div>
+
+        <!-- Synchronized Telemetry Charts Grid -->
+        <div class="charts-grid" id="liveChartsGrid">
+          <div class="panel chart-panel span-2" data-module="fps">
+            <div class="panel-header">
+              <div>
+                <h3>帧率 & 1% Low 曲线</h3>
+                <span class="panel-hint">支持在任意图表拖拽框选时间区间算局部指标</span>
+              </div>
+              <div class="legend-inline" id="legendFps"></div>
+            </div>
+            <canvas id="chartLiveFps" class="chart-canvas" height="220"></canvas>
+          </div>
+
+          <div class="panel chart-panel" data-module="frametime">
+            <div class="panel-header">
+              <h3>Frametime 帧耗时 (ms)</h3>
+              <div class="legend-inline" id="legendFt"></div>
+            </div>
+            <canvas id="chartLiveFt" class="chart-canvas" height="190"></canvas>
+          </div>
+
+          <div class="panel chart-panel" data-module="power">
+            <div class="panel-header">
+              <div>
+                <h3>实时功耗 (W) & 能效比 (FPS/W)</h3>
+                <span class="panel-hint" id="powerHint"></span>
+              </div>
+              <div class="legend-inline" id="legendPower"></div>
+            </div>
+            <canvas id="chartLivePower" class="chart-canvas" height="190"></canvas>
+          </div>
+
+          <div class="panel chart-panel" data-module="cpu">
+            <div class="panel-header">
+              <h3>CPU 分簇频率 (MHz) & 总负载 / GPU 负载 (%)</h3>
+              <div class="legend-inline" id="legendCpu"></div>
+            </div>
+            <canvas id="chartLiveCpu" class="chart-canvas" height="195"></canvas>
+          </div>
+
+          <div class="panel chart-panel" data-module="thermal">
+            <div class="panel-header">
+              <h3>5 路硬件温区监控 (°C)</h3>
+              <div class="legend-inline" id="legendThermal"></div>
+            </div>
+            <canvas id="chartLiveThermal" class="chart-canvas" height="195"></canvas>
+          </div>
+
+          <div class="panel chart-panel" data-module="pipeline">
+            <div class="panel-header">
+              <div>
+                <h3>渲染管线逐帧耗时拆解 (gfxinfo 24列)</h3>
+                <span class="panel-hint" id="pipelineHint">定位掉帧根因：UI线程 vs 绘制命令 vs GPU</span>
+              </div>
+              <div class="legend-inline" id="legendPipeline"></div>
+            </div>
+            <canvas id="chartLivePipeline" class="chart-canvas" height="195"></canvas>
+          </div>
+
+          <div class="panel chart-panel" data-module="memory">
+            <div class="panel-header">
+              <div>
+                <h3>进程物理内存 (MB) & 线程数</h3>
+                <span class="panel-hint" id="memHint">App PSS / RSS / Graphics 显存</span>
+              </div>
+              <div class="legend-inline" id="legendMem"></div>
+            </div>
+            <canvas id="chartLiveMem" class="chart-canvas" height="195"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: HISTORY & REVIEW ==================== -->
+      <section class="tab-view" id="tab-history">
+        <div class="history-layout">
+          <aside class="panel session-list-panel">
+            <div class="panel-header">
+              <h3>历史录制场次</h3>
+              <button id="btnRefreshSessions" class="btn btn-ghost btn-xs">↻ 刷新</button>
+            </div>
+            <div id="sessionList" class="session-list">
+              <div class="empty-state">暂无录制记录，请在「实时监测」点击开始录制</div>
+            </div>
+          </aside>
+
+          <div class="history-detail" id="historyDetail">
+            <div class="panel empty-detail">
+              <p>从左侧选择一场历史录制，可缩放查看完整曲线、框选局部团战区间、查看打标截图或导出报告。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: A/B COMPARE ==================== -->
+      <section class="tab-view" id="tab-compare">
+        <div class="panel toolbar-panel">
+          <div class="toolbar-row">
+            <div class="field-inline">
+              <label style="color:var(--c-cyan);font-weight:600">场次 A（基准）</label>
+              <select id="compareSelectA" class="select-compact" style="min-width:240px"></select>
+            </div>
+            <div class="field-inline">
+              <label style="color:var(--c-amber);font-weight:600">场次 B（对比）</label>
+              <select id="compareSelectB" class="select-compact" style="min-width:240px"></select>
+            </div>
+            <div class="field-inline">
+              <label>叠合指标</label>
+              <select id="compareMetricSelect" class="select-compact">
+                <option value="fps">FPS 帧率</option>
+                <option value="frametime_avg_ms">Frametime 耗时 (ms)</option>
+                <option value="power_w">整机功耗 (W)</option>
+                <option value="temp_cpu">CPU 温度 (°C)</option>
+                <option value="temp_battery">电池温度 (°C)</option>
+                <option value="cpu_total_pct">CPU 负载 (%)</option>
+                <option value="gpu_pct">GPU 负载 (%)</option>
+              </select>
+            </div>
+            <button id="btnRunCompare" class="btn btn-primary btn-sm">生成 A/B 对比</button>
+          </div>
+        </div>
+
+        <div id="compareResult" class="compare-result">
+          <div class="panel empty-detail">
+            <p>至少录制两场测试后，可在此对比改调度/画质/散热前后的帧率、1% Low、功耗与能效差值。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: LAUNCH BENCHMARK ==================== -->
+      <section class="tab-view" id="tab-launch">
+        <div class="panel toolbar-panel">
+          <div class="toolbar-row">
+            <div class="field-inline" style="flex:1;min-width:240px">
+              <label>目标应用</label>
+              <input id="launchPkgFilter" class="input-sm" placeholder="筛选包名..." style="width:140px" />
+              <select id="launchPkgSelect" class="select-compact" style="flex:1"></select>
+              <button id="btnLoadPackages" class="btn btn-ghost btn-xs">加载应用列表</button>
+            </div>
+            <div class="field-inline">
+              <label>启动模式</label>
+              <select id="launchModeSelect" class="select-compact">
+                <option value="cold">冷启动 (force-stop)</option>
+                <option value="hot">热启动 (切桌面再启)</option>
+              </select>
+            </div>
+            <div class="field-inline">
+              <label>轮数</label>
+              <input id="launchRoundsInput" class="input-sm" type="number" min="1" max="20" value="5" style="width:64px" />
+            </div>
+            <button id="btnStartLaunchBench" class="btn btn-primary btn-sm">▶ 开始压测</button>
+            <button id="btnStopLaunchBench" class="btn btn-danger btn-sm hidden">■ 停止</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h3 id="launchBenchStatus">等待开始冷/热启动压测</h3>
+            <span class="panel-hint">自动调用 `am start -W` 记录每轮 TotalTime / WaitTime</span>
+          </div>
+          <div id="launchSummaryKpis" class="kpi-grid" style="margin-bottom:14px"></div>
+          <canvas id="chartLaunchBench" class="chart-canvas" height="220"></canvas>
+          <div id="launchRoundsTable" class="table-wrap" style="margin-top:14px"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 5: DEVICE & SETTINGS ==================== -->
+      <section class="tab-view" id="tab-settings">
+        <div class="settings-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h3>无线 ADB 与设备连接</h3>
+              <button id="btnSettingsRefreshDev" class="btn btn-ghost btn-xs">↻ 扫描</button>
+            </div>
+            <div id="deviceCards" class="device-cards"></div>
+            <div class="divider"></div>
+            <div class="form-row">
+              <label>手动无线 ADB 连接</label>
+              <div class="inline-actions">
+                <input id="inputWirelessAddr" class="input-sm" style="flex:1" placeholder="例如 192.168.1.100:5555" />
+                <button id="btnConnectWireless" class="btn btn-primary btn-sm">连接</button>
+                <button id="btnDisconnectWireless" class="btn btn-ghost btn-sm">断开</button>
+              </div>
+              <small class="muted">提示：先插 USB 点顶栏「⚡ 转无线ADB」，成功后即可拔线，在纯电池放电状态下测最准的整机功耗与能效比。</small>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header"><h3>采集引擎与口径设置</h3></div>
+            <div class="form-grid">
+              <div class="form-row">
+                <label>采样间隔 (秒)</label>
+                <select id="cfgInterval" class="select-compact">
+                  <option value="0.5">0.5s (高频 2Hz)</option>
+                  <option value="1.0" selected>1.0s (标准 1Hz，推荐)</option>
+                  <option value="2.0">2.0s (超长录制 0.5Hz)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label>Jank 卡顿判定口径</label>
+                <select id="cfgJankMode" class="select-compact">
+                  <option value="standard">PerfDog 行业标准 (83.3ms / 125ms)</option>
+                  <option value="strict">高刷严格模式 (2×VSync / 3×VSync)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label>电池等效容量基准 (mAh)</label>
+                <input id="cfgBatteryMah" class="input-sm" type="number" min="500" max="20000" value="5000" />
+                <small class="muted">用于按实测功耗折算等效续航，可按当前设备实际电池容量调整</small>
+              </div>
+              <div class="form-row">
+                <label>静止空闲阈值 (ms)</label>
+                <input id="cfgIdleGap" class="input-sm" type="number" min="200" max="5000" value="1000" />
+                <small class="muted">超过此值的帧间隔视为静态画面待机，不污染 1% Low</small>
+              </div>
+              <div class="form-row">
+                <label>投屏截屏保存位置（含按住右键+左键单击截屏）</label>
+                <select id="cfgScreenshotTarget" class="select-compact">
+                  <option value="both" selected>电脑与设备相册同时保存（推荐）</option>
+                  <option value="pc">仅保存到电脑 (PerfScope/data/screenshots/)</option>
+                  <option value="device">仅保存到设备相册 (/sdcard/Pictures/Screenshots/)</option>
+                </select>
+              </div>
+              <div class="form-row checkbox-row">
+                <label>
+                  <input id="cfgCollectPipeline" type="checkbox" checked />
+                  启用 24 列 `gfxinfo` 渲染管线耗时拆解（排查 App 掉帧根因）
+                </label>
+              </div>
+              <div class="form-row checkbox-row">
+                <label title="微信常态无常驻发送键，需先在手机微信「我 → 设置 → 聊天」开启「回车键发送消息」；QQ 因有常驻发送键，无论此开关是否开启均可直接回车发送">
+                  <input id="cfgWechatEnter" type="checkbox" />
+                  微信原生回车发送（需在手机微信开启「回车键发送消息」；QQ 常驻发送键始终可用）
+                </label>
+              </div>
+            </div>
+            <div style="margin-top:14px">
+              <button id="btnSaveSettings" class="btn btn-primary btn-sm">保存并立即生效</button>
+            </div>
+          </div>
+
+          <div class="panel span-2">
+            <div class="panel-header"><h3>当前设备底层硬件档案</h3></div>
+            <div id="deviceProfileTable" class="profile-grid"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== DOCKABLE / FLOATING SCREEN MIRROR PANEL ==================== -->
+    <aside id="mirrorPanel" class="mirror-panel hidden">
+      <!-- 8-way proportional resize handles (active in Resize Mode) -->
+      <div class="mirror-resize-handles" id="mirrorResizeHandles" aria-hidden="true">
+        <div class="rh rh-n" data-dir="n"></div>
+        <div class="rh rh-s" data-dir="s"></div>
+        <div class="rh rh-e" data-dir="e"></div>
+        <div class="rh rh-w" data-dir="w"></div>
+        <div class="rh rh-nw" data-dir="nw"></div>
+        <div class="rh rh-ne" data-dir="ne"></div>
+        <div class="rh rh-sw" data-dir="sw"></div>
+        <div class="rh rh-se" data-dir="se"></div>
+      </div>
+
+      <!-- Immersive Mode ultra-slim 22px top bar (Power-user mode) -->
+      <div class="mirror-immersive-bar" id="mirrorImmersiveBar">
+        <div class="imm-left">
+          <span class="mirror-dot" id="immStatusDot"></span>
+          <span class="imm-meta" id="immMetaText">沉浸投屏</span>
+        </div>
+        <div class="imm-actions">
+          <button id="btnImmResize" class="imm-btn" title="放缩窗口模式（拖拽边角等比缩放）">
+            <svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3h4v4M7 17H3v-4M17 3l-5 5M3 17l5-5"/></svg>
+          </button>
+          <button id="btnImmDock" class="imm-btn" title="停靠到右侧边栏">
+            <svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><line x1="12.5" y1="3.5" x2="12.5" y2="16.5"/></svg>
+          </button>
+          <button id="btnImmExit" class="imm-btn" title="退出沉浸，还原标准浮窗（显示侧键与金刚键）">
+            <svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="3" y="3" width="14" height="14" rx="2"/><line x1="3" y1="13" x2="17" y2="13"/><line x1="13.5" y1="3" x2="13.5" y2="13"/></svg>
+          </button>
+          <button id="btnImmDisconnect" class="imm-btn imm-btn-exit" title="断开投屏连接并关闭窗口">
+            <svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="mirror-header" id="mirrorDragHandle">
+        <div class="mirror-title-group">
+          <span class="mirror-dot" id="mirrorStatusDot"></span>
+          <strong>投屏控屏</strong>
+          <span class="mirror-meta" id="mirrorMetaText">未启动</span>
+        </div>
+        <div class="mirror-header-actions">
+          <button id="btnMirrorFloat" class="btn btn-ghost btn-xs" title="切换侧边停靠 / 独立浮窗">❐ 浮窗</button>
+          <button id="btnMirrorClose" class="btn btn-ghost btn-xs" title="收起投屏面板">✕</button>
+        </div>
+      </div>
+
+      <div class="mirror-controls-bar">
+        <select id="mirrorModeSelect" class="select-xs" title="传输引擎模式">
+          <option value="agent" selected>⚡ 极速60fps</option>
+          <option value="h264">兼容 H.264</option>
+          <option value="png">PNG 截屏</option>
+        </select>
+        <select id="mirrorQualitySelect" class="select-xs" title="按设备原生分辨率动态适配清晰度">
+          <option value="low">省流极速</option>
+          <option value="med" selected>均衡 60fps</option>
+          <option value="high">高清 60fps</option>
+          <option value="native">原画 100%</option>
+        </select>
+        <button id="btnMirrorPower" class="btn btn-primary btn-xs">▶ 开启</button>
+        <button id="btnMirrorRotate" class="btn btn-ghost btn-xs" title="同步横竖屏方向">↻</button>
+      </div>
+
+      <div class="mirror-body">
+        <div class="mirror-stage" id="mirrorStage">
+          <canvas id="mirrorCanvas"></canvas>
+          <canvas id="mirrorOverlay"></canvas>
+          <textarea id="mirrorImeSink" class="mirror-ime-sink" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="直打输入捕获"></textarea>
+          <div id="mirrorDirectBadge" class="mirror-direct-badge hidden">⌨ 直打就绪</div>
+          <div id="mirrorGestureHud" class="mirror-gesture-hud hidden"></div>
+          <div id="mirrorShutterFlash" class="mirror-shutter-flash"></div>
+          <div id="mirrorPlaceholder" class="mirror-placeholder">
+            <div style="font-size:28px;margin-bottom:6px">📱</div>
+            <div>点击上方「▶ 开启」启动实时投屏</div>
+            <small class="muted">Agent 60fps 硬编 + 毫秒级跟手触控</small>
+          </div>
+        </div>
+
+        <div class="mirror-side-keys" aria-label="侧边实体按键与窗口模式">
+          <button class="skey mkey" data-key="vol_up" title="音量 +">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 5v10M5 10h10"/></svg>
+          </button>
+          <button class="skey mkey" data-key="vol_down" title="音量 -">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 10h10"/></svg>
+          </button>
+          <div class="side-key-gap"></div>
+          <button class="skey skey-power mkey" data-key="power" title="锁屏 / 唤醒电源键">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 3v6"/><path d="M6.2 5.6a6 6 0 1 0 7.6 0"/></svg>
+          </button>
+          <div class="side-key-divider"></div>
+          <button id="btnMirrorResize" class="skey mkey" title="放缩窗口模式（开启后拖拽边角等比调大小）">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3h4v4M7 17H3v-4M17 3l-5 5M3 17l5-5"/></svg>
+          </button>
+          <button id="btnMirrorImmersive" class="skey mkey" title="熟手沉浸模式（画面铺满浮窗 · 右键单/双/长按=三大金刚 · 按住右键+左键单=截屏/双=锁屏 · 中键=输入浮窗）">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V4a1 1 0 0 1 1-1h3M13 3h3a1 1 0 0 1 1 1v3M17 13v3a1 1 0 0 1-1 1h-3M7 17H4a1 1 0 0 1-1-1v-3"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="mirror-toolbar">
+        <button id="btnToggleTextBox" class="mkey mkey-edge" title="展开/收起多行输入框（收起时点击画面可直接打字）">⌨</button>
+
+        <div class="mirror-nav-cluster" aria-label="Android 三大金刚导航键">
+          <button class="mkey mkey-nav" data-key="recents" title="多任务 / 后台">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="4" width="12" height="12" rx="2.2"/></svg>
+          </button>
+          <button class="mkey mkey-nav" data-key="home" title="主页 (也可点鼠标中键)">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="10" cy="10" r="6.2"/></svg>
+          </button>
+          <button class="mkey mkey-nav" data-key="back" title="返回 (也可在画面点右键)">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><polygon points="14,4 5,10 14,16"/></svg>
+          </button>
+        </div>
+
+        <button id="btnMirrorShot" class="mkey mkey-edge" title="保存高清截图">📷</button>
+      </div>
+
+      <div id="mirrorTextBar" class="mirror-text-bar hidden">
+        <div id="subInputDragHandle" class="sub-input-header">
+          <span>⌨ 快捷输入（沉浸二级浮窗）</span>
+          <button id="btnCloseSubInput" class="imm-btn" title="收起输入框">✕</button>
+        </div>
+        <textarea id="mirrorTextInput" class="mirror-textarea" rows="2" placeholder="输入中英文消息... Enter 输入到手机 · Shift+Enter 换行"></textarea>
+        <div class="mirror-text-actions">
+          <label class="mirror-chat-toggle" title="需在手机微信「我 → 设置 → 聊天」开启「回车键发送消息」后生效；QQ 有常驻发送键，无论是否开启此项均可回车发送">
+            <input id="chkChatEnter" type="checkbox" />
+            <span>微信回车发送</span>
+          </label>
+          <div class="inline-actions">
+            <button id="btnCalibrateSend" class="btn btn-ghost btn-xs" title="校准 QQ 常驻发送键位置：点此后再点画面上的 QQ 发送按钮一次即可永久记住">🎯 校准 QQ</button>
+            <button id="btnMirrorSendText" class="btn btn-primary btn-xs">发送 ↵</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Screenshot Lightbox Modal -->
+  <div id="lightbox" class="lightbox hidden">
+    <div class="lightbox-inner">
+      <button id="btnCloseLightbox" class="btn btn-ghost btn-sm lightbox-close">✕ 关闭</button>
+      <img id="lightboxImg" src="" alt="Screenshot" />
+      <div id="lightboxCaption" class="lightbox-caption"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

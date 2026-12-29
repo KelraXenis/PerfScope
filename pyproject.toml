@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "perfscope"
+version = "1.2.0"
+description = "Zero-root Android real-time FPS/power/thermal telemetry monitor and 60fps low-latency screen mirror console."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "websockets>=12.0",
+]
+
+[project.optional-dependencies]
+desktop = [
+    "pywebview>=5.0",
+    "pyinstaller>=6.0",
+]
+
+[project.scripts]
+perfscope = "server.main:main"
+
+[tool.setuptools.packages.find]
+include = ["server*"]
